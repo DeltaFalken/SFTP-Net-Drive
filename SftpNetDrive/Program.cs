@@ -125,8 +125,10 @@ internal sealed class SessionWatcher : IDisposable
 
     // WTS constants
     private const int WM_WTSSESSION_CHANGE   = 0x02B1;
-    private const int WTS_CONSOLE_DISCONNECT = 1;
-    private const int WTS_CONSOLE_CONNECT    = 2;
+    // Values per wtsapi32.h: CONSOLE_CONNECT = 1, CONSOLE_DISCONNECT = 2.
+    // (They were swapped before, which unmounted drives on reconnect.)
+    private const int WTS_CONSOLE_CONNECT    = 1;
+    private const int WTS_CONSOLE_DISCONNECT = 2;
     private const int WTS_REMOTE_DISCONNECT  = 4;
     private const int WTS_REMOTE_CONNECT     = 3;
 
@@ -150,8 +152,8 @@ internal sealed class SessionWatcher : IDisposable
         {
             case WTS_CONSOLE_DISCONNECT:
             case WTS_REMOTE_DISCONNECT:
-                // Synchronous unmount so the new session's Explorer starts clean.
-                _mounts.UnmountAll();
+                // Unmount off the UI thread so the message pump never blocks.
+                _ = Task.Run(_mounts.UnmountAll);
                 break;
 
             case WTS_CONSOLE_CONNECT:

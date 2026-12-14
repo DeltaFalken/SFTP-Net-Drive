@@ -111,6 +111,10 @@ public class MountService
 
         try { mount.Dokan.RemoveMountPoint($"{mount.Spec.Letter}:"); }
         catch { }
+
+        // Wait for the mount thread to finish so a following MountAsync
+        // does not see the stale entry and wrongly report "already mounted".
+        try { mount.Thread?.Join(TimeSpan.FromSeconds(10)); } catch { }
     }
 
     public void UnmountAll()

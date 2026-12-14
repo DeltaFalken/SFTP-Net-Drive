@@ -409,6 +409,23 @@ public static class NetworkProvider
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CredWriteW(IntPtr Credential, uint Flags);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CREDENTIALW
+    {
+        public uint   Flags;
+        public uint   Type;
+        public IntPtr TargetName;
+        public IntPtr Comment;
+        public long   LastWritten;   // FILETIME
+        public uint   CredentialBlobSize;
+        public IntPtr CredentialBlob;
+        public uint   Persist;
+        public uint   AttributeCount;
+        public IntPtr Attributes;
+        public IntPtr TargetAlias;
+        public IntPtr UserName;
+    }
+
     private const uint CREDUIWIN_GENERIC  = 0x00000001; // return plaintext via CredUnPack
     private const uint CREDUIWIN_CHECKBOX = 0x00000002; // show "Save" checkbox
 
@@ -421,10 +438,11 @@ public static class NetworkProvider
             if (!CredReadW(t, 1u /*GENERIC*/, 0, out var pCred)) continue;
             try
             {
-                // CREDENTIAL offsets (x64/ARM64): BlobSize@32, Blob*@40, UserName*@72
-                var blobSize = Marshal.ReadInt32(pCred, 32);
-                var blobPtr  = Marshal.ReadIntPtr(pCred, 40);
-                var userPtr  = Marshal.ReadIntPtr(pCred, 72);
+                // Use the native struct layout so x86 (4-byte pointers) works too.
+                var c = Marshal.PtrToStructure<CREDENTIALW>(pCred);
+                var blobSize = (int)c.CredentialBlobSize;
+                var blobPtr  = c.CredentialBlob;
+                var userPtr  = c.UserName;
                 var credUser = userPtr != IntPtr.Zero ? Marshal.PtrToStringUni(userPtr) : null;
                 string? credPass = blobSize > 0 && blobPtr != IntPtr.Zero
                     ? Marshal.PtrToStringUni(blobPtr, blobSize / sizeof(char)) : null;
@@ -541,33 +559,20 @@ public static class NetworkProvider
                 if (blobSize > 0) Marshal.Copy(passBytes, 0, hBlob, blobSize);
                 Array.Clear(passBytes, 0, blobSize);
 
-                // CREDENTIAL struct — x64 layout (80 bytes total):
-                //  0: DWORD Flags
-                //  4: DWORD Type
-                //  8: LPWSTR TargetName
-                // 16: LPWSTR Comment
-                // 24: FILETIME LastWritten (8 bytes)
-                // 32: DWORD CredentialBlobSize
-                // 36: (4-byte pad to align ptr)
-                // 40: LPBYTE CredentialBlob
-                // 48: DWORD Persist
-                // 52: DWORD AttributeCount
-                // 56: ptr Attributes
-                // 64: LPWSTR TargetAlias
-                // 72: LPWSTR UserName
-                const int sz = 80;
-                var pCred = Marshal.AllocCoTaskMem(sz);
+                var cred = new CREDENTIALW
+                {
+                    Flags              = 0,
+                    Type               = 1,          // CRED_TYPE_GENERIC
+                    TargetName         = hTarget,
+                    CredentialBlobSize = (uint)blobSize,
+                    CredentialBlob     = hBlob,
+                    Persist            = 3,          // CRED_PERSIST_ENTERPRISE
+                    UserName           = hUser,
+                };
+                var pCred = Marshal.AllocCoTaskMem(Marshal.SizeOf<CREDENTIALW>());
                 try
                 {
-                    for (int i = 0; i < sz; i++) Marshal.WriteByte(pCred, i, 0);
-                    Marshal.WriteInt32(pCred,  0, 0);         // Flags
-                    Marshal.WriteInt32(pCred,  4, 1);         // Type = CRED_TYPE_GENERIC
-                    Marshal.WriteIntPtr(pCred, 8,  hTarget);  // TargetName
-                    Marshal.WriteInt32(pCred, 32, blobSize);  // CredentialBlobSize
-                    Marshal.WriteIntPtr(pCred, 40, hBlob);    // CredentialBlob
-                    Marshal.WriteInt32(pCred, 48, 3);         // Persist = CRED_PERSIST_ENTERPRISE
-                    Marshal.WriteIntPtr(pCred, 72, hUser);    // UserName
-
+                    Marshal.StructureToPtr(cred, pCred, false);
                     bool ok = CredWriteW(pCred, 0);
                     Log.Write($"SaveGenericCredential: target={target} ok={ok} err={Marshal.GetLastWin32Error()}");
                 }

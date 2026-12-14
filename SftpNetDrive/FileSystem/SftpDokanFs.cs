@@ -21,6 +21,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
 {
     private readonly ConnectionSpec _spec;
     private readonly SftpClient _sftp;
+    private readonly ConnectionInfo _connInfo;
     private readonly string _root;   // e.g. "/home/user"
     private readonly object _sftpLock = new();
     private bool _disposed;
@@ -39,10 +40,44 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
         if (string.IsNullOrEmpty(_root)) _root = "";
 
         AuthenticationMethod auth = new PasswordAuthenticationMethod(spec.Username, password);
-        var connInfo = new ConnectionInfo(spec.Host, spec.Port, spec.Username, auth);
-        _sftp = new SftpClient(connInfo);
+        _connInfo = new ConnectionInfo(spec.Host, spec.Port, spec.Username, auth)
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
+        _sftp = new SftpClient(_connInfo)
+        {
+            KeepAliveInterval = TimeSpan.FromSeconds(30),
+            OperationTimeout  = TimeSpan.FromSeconds(60),
+        };
         _sftp.Connect();
-        _sftp.KeepAliveInterval = TimeSpan.FromSeconds(30);
+    }
+
+    // Re-establish a dropped SSH session (idle timeout, NAT drop, sleep/resume).
+    // Must be called with _sftpLock held.
+    private void EnsureConnected()
+    {
+        if (_disposed || _sftp.IsConnected) return;
+        try { _sftp.Disconnect(); } catch { }
+        _sftp.Connect();
+        lock (_cacheLock) { _attrCache.Clear(); _listCache.Clear(); }
+    }
+
+    private T Sftp<T>(Func<SftpClient, T> op)
+    {
+        lock (_sftpLock)
+        {
+            EnsureConnected();
+            try { return op(_sftp); }
+            catch (Exception ex) when (ex is Renci.SshNet.Common.SshConnectionException
+                or System.Net.Sockets.SocketException or System.IO.IOException
+                or Renci.SshNet.Common.SshException && !_sftp.IsConnected)
+            {
+                // Connection died mid-operation: reconnect once and retry.
+                try { _sftp.Disconnect(); } catch { }
+                _sftp.Connect();
+                return op(_sftp);
+            }
+        }
     }
 
     // ── Path helpers ─────────────────────────────────────────────────────────
@@ -91,7 +126,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
         try
         {
             SftpFileAttributes attrs;
-            lock (_sftpLock) attrs = _sftp.GetAttributes(remote);
+            attrs = Sftp(c => c.GetAttributes(remote));
             PutCached(remote, attrs);
             return attrs;
         }
@@ -183,7 +218,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
             var ioMode = mode == FileMode.Append ? FileMode.OpenOrCreate : mode;
 
             SftpFileStream stream;
-            lock (_sftpLock) stream = _sftp.Open(remote, ioMode, ioAccess);
+            stream = Sftp(c => c.Open(remote, ioMode, ioAccess));
 
             if (mode == FileMode.Append) { lock (stream) stream.Seek(0, SeekOrigin.End); }
 
@@ -202,8 +237,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
     {
         if (info.Context is SftpHandle h)
         {
-            h.Stream?.Close();
-            h.Stream?.Dispose();
+            try { h.Stream?.Dispose(); } catch { /* connection may already be gone */ }
         }
 
         if (info.DeleteOnClose)
@@ -230,12 +264,16 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
         bytesRead = 0;
         if (info.Context is SftpHandle { Stream: { } stream })
         {
-            lock (stream)
+            try
             {
-                stream.Seek(offset, SeekOrigin.Begin);
-                bytesRead = stream.Read(buffer, 0, buffer.Length);
+                lock (stream)
+                {
+                    stream.Seek(offset, SeekOrigin.Begin);
+                    bytesRead = stream.Read(buffer, 0, buffer.Length);
+                }
+                return DokanResult.Success;
             }
-            return DokanResult.Success;
+            catch { return DokanResult.Error; }
         }
 
         // Handle-less read (e.g. memory-mapped access)
@@ -243,8 +281,9 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
         try
         {
             lock (_sftpLock)
-            using (var s = _sftp.OpenRead(remote))
             {
+                EnsureConnected();
+                using var s = _sftp.OpenRead(remote);
                 s.Seek(offset, SeekOrigin.Begin);
                 bytesRead = s.Read(buffer, 0, buffer.Length);
             }
@@ -259,16 +298,20 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
         if (info.Context is not SftpHandle { Stream: { } stream })
             return DokanResult.AccessDenied;
 
-        lock (stream)
+        try
         {
-            if (info.WriteToEndOfFile)
-                stream.Seek(0, SeekOrigin.End);
-            else
-                stream.Seek(offset, SeekOrigin.Begin);
+            lock (stream)
+            {
+                if (info.WriteToEndOfFile)
+                    stream.Seek(0, SeekOrigin.End);
+                else
+                    stream.Seek(offset, SeekOrigin.Begin);
 
-            stream.Write(buffer, 0, buffer.Length);
-            bytesWritten = buffer.Length;
+                stream.Write(buffer, 0, buffer.Length);
+                bytesWritten = buffer.Length;
+            }
         }
+        catch { return DokanResult.Error; }
         Invalidate(Remote(fileName));
         return DokanResult.Success;
     }
@@ -276,7 +319,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
     public NtStatus FlushFileBuffers(string fileName, IDokanFileInfo info)
     {
         if (info.Context is SftpHandle { Stream: { } stream })
-            lock (stream) stream.Flush();
+            try { lock (stream) stream.Flush(); } catch { return DokanResult.Error; }
         return DokanResult.Success;
     }
 
@@ -322,7 +365,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
             try
             {
                 IEnumerable<ISftpFile> listing;
-                lock (_sftpLock) listing = _sftp.ListDirectory(remote).ToList();
+                listing = Sftp(c => c.ListDirectory(remote).ToList());
                 cached = [.. listing];
                 lock (_cacheLock)
                     _listCache[remote] = new ListEntry(cached, DateTime.UtcNow + ListTtl);
@@ -352,7 +395,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
         try
         {
             SftpFileAttributes attrs;
-            lock (_sftpLock) attrs = _sftp.GetAttributes(remote);
+            attrs = Sftp(c => c.GetAttributes(remote));
             if (lastAccessTime.HasValue) attrs.LastAccessTime = lastAccessTime.Value;
             if (lastWriteTime.HasValue) attrs.LastWriteTime = lastWriteTime.Value;
             lock (_sftpLock) _sftp.SetAttributes(remote, attrs);
@@ -376,7 +419,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
         try
         {
             List<ISftpFile> listing;
-            lock (_sftpLock) listing = [.. _sftp.ListDirectory(remote)];
+            listing = Sftp(c => c.ListDirectory(remote).ToList());
             if (listing.Any(f => f.Name is not "." and not ".."))
                 return DokanResult.DirectoryNotEmpty;
             return DokanResult.Success;
@@ -407,7 +450,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
                     }
             }
 
-            lock (_sftpLock) _sftp.RenameFile(oldRemote, newRemote);
+            Sftp(c => { c.RenameFile(oldRemote, newRemote); return 0; });
             Invalidate(oldRemote);
             Invalidate(newRemote);
             return DokanResult.Success;
@@ -436,7 +479,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
         try
         {
             Renci.SshNet.Sftp.SftpFileSystemInformation di;
-            lock (_sftpLock) di = _sftp.GetStatus(string.IsNullOrEmpty(_root) ? "/" : _root);
+            di = Sftp(c => c.GetStatus(string.IsNullOrEmpty(_root) ? "/" : _root));
             var blockSize   = (long)di.FileSystemBlockSize;
             var freeBlocks  = (long)di.FreeBlocks;       // f_bfree  — root-inclusive free
             var availBlocks = (long)di.AvailableBlocks;  // f_bavail — non-root / quota-aware
