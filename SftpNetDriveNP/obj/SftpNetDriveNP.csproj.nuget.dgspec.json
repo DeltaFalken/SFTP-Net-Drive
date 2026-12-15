@@ -5,7 +5,7 @@
   },
   "projects": {
     "C:\\Users\\alexa\\Downloads\\SFTP-Net-Drive\\SftpNetDriveNP\\SftpNetDriveNP.csproj": {
-      "version": "1.0.0",
+      "version": "2.0.0",
       "restore": {
         "projectUniqueName": "C:\\Users\\alexa\\Downloads\\SFTP-Net-Drive\\SftpNetDriveNP\\SftpNetDriveNP.csproj",
         "projectName": "SftpNetDriveNP",
@@ -83,11 +83,27 @@
               "version": "[8.0.27, 8.0.27]"
             },
             {
+              "name": "Microsoft.AspNetCore.App.Runtime.win-arm64",
+              "version": "[8.0.27, 8.0.27]"
+            },
+            {
               "name": "Microsoft.NETCore.App.Ref",
               "version": "[8.0.27, 8.0.27]"
             },
             {
+              "name": "Microsoft.NETCore.App.Runtime.win-arm64",
+              "version": "[8.0.27, 8.0.27]"
+            },
+            {
               "name": "Microsoft.WindowsDesktop.App.Ref",
+              "version": "[8.0.27, 8.0.27]"
+            },
+            {
+              "name": "Microsoft.WindowsDesktop.App.Runtime.win-arm64",
+              "version": "[8.0.27, 8.0.27]"
+            },
+            {
+              "name": "runtime.win-arm64.Microsoft.DotNet.ILCompiler",
               "version": "[8.0.27, 8.0.27]"
             },
             {
@@ -101,6 +117,11 @@
             }
           },
           "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.300/PortableRuntimeIdentifierGraph.json"
+        }
+      },
+      "runtimes": {
+        "win-arm64": {
+          "#import": []
         }
       }
     }

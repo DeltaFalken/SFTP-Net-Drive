@@ -175,7 +175,7 @@
         }
       }
     },
-    "net8.0-windows/win-x64": {
+    "net8.0-windows/win-arm64": {
       "BouncyCastle.Cryptography/2.4.0": {
         "type": "package",
         "compile": {
@@ -821,11 +821,11 @@
             "version": "[8.0.27, 8.0.27]"
           },
           {
-            "name": "Microsoft.AspNetCore.App.Runtime.win-x64",
+            "name": "Microsoft.AspNetCore.App.Runtime.win-arm64",
             "version": "[8.0.27, 8.0.27]"
           },
           {
-            "name": "Microsoft.NETCore.App.Host.win-x64",
+            "name": "Microsoft.NETCore.App.Host.win-arm64",
             "version": "[8.0.27, 8.0.27]"
           },
           {
@@ -833,7 +833,7 @@
             "version": "[8.0.27, 8.0.27]"
           },
           {
-            "name": "Microsoft.NETCore.App.Runtime.win-x64",
+            "name": "Microsoft.NETCore.App.Runtime.win-arm64",
             "version": "[8.0.27, 8.0.27]"
           },
           {
@@ -841,7 +841,7 @@
             "version": "[8.0.27, 8.0.27]"
           },
           {
-            "name": "Microsoft.WindowsDesktop.App.Runtime.win-x64",
+            "name": "Microsoft.WindowsDesktop.App.Runtime.win-arm64",
             "version": "[8.0.27, 8.0.27]"
           }
         ],
@@ -857,9 +857,33 @@
       }
     },
     "runtimes": {
-      "win-x64": {
+      "win-arm64": {
         "#import": []
       }
     }
-  }
+  },
+  "logs": [
+    {
+      "code": "NU1903",
+      "level": "Warning",
+      "warningLevel": 1,
+      "message": "Das Paket \"SSH.NET\" 2024.2.0 weist eine bekannte hoch Schweregrad-Sicherheitsanfälligkeit auf, https://github.com/advisories/GHSA-mggc-4xg6-vcxf.",
+      "libraryId": "SSH.NET",
+      "targetGraphs": [
+        "net8.0-windows",
+        "net8.0-windows/win-arm64"
+      ]
+    },
+    {
+      "code": "NU1903",
+      "level": "Warning",
+      "warningLevel": 1,
+      "message": "Das Paket \"SSH.NET\" 2024.2.0 weist eine bekannte hoch Schweregrad-Sicherheitsanfälligkeit auf, https://github.com/advisories/GHSA-q939-rpr3-3284.",
+      "libraryId": "SSH.NET",
+      "targetGraphs": [
+        "net8.0-windows",
+        "net8.0-windows/win-arm64"
+      ]
+    }
+  ]
 }

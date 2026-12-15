@@ -93,11 +93,11 @@
               "version": "[8.0.27, 8.0.27]"
             },
             {
-              "name": "Microsoft.AspNetCore.App.Runtime.win-x64",
+              "name": "Microsoft.AspNetCore.App.Runtime.win-arm64",
               "version": "[8.0.27, 8.0.27]"
             },
             {
-              "name": "Microsoft.NETCore.App.Host.win-x64",
+              "name": "Microsoft.NETCore.App.Host.win-arm64",
               "version": "[8.0.27, 8.0.27]"
             },
             {
@@ -105,7 +105,7 @@
               "version": "[8.0.27, 8.0.27]"
             },
             {
-              "name": "Microsoft.NETCore.App.Runtime.win-x64",
+              "name": "Microsoft.NETCore.App.Runtime.win-arm64",
               "version": "[8.0.27, 8.0.27]"
             },
             {
@@ -113,7 +113,7 @@
               "version": "[8.0.27, 8.0.27]"
             },
             {
-              "name": "Microsoft.WindowsDesktop.App.Runtime.win-x64",
+              "name": "Microsoft.WindowsDesktop.App.Runtime.win-arm64",
               "version": "[8.0.27, 8.0.27]"
             }
           ],
@@ -129,7 +129,7 @@
         }
       },
       "runtimes": {
-        "win-x64": {
+        "win-arm64": {
           "#import": []
         }
       }

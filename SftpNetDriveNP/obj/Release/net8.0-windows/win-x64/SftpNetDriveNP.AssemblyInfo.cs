@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("SftpNetDriveNP")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("2.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("2.0.0+f8d3485094c290ceebc6b9afbf8b7e25d1d83a6e")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("2.0.0+6ecf8f6da5be5a9f61e87c3d340de660dfa194da")]
 [assembly: System.Reflection.AssemblyProductAttribute("SftpNetDriveNP")]
 [assembly: System.Reflection.AssemblyTitleAttribute("SftpNetDriveNP")]
 [assembly: System.Reflection.AssemblyVersionAttribute("2.0.0.0")]
