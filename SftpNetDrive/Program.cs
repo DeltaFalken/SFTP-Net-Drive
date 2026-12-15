@@ -56,6 +56,7 @@ internal sealed class BackgroundContext : ApplicationContext
     private readonly MountService _mounts = new();
     private readonly PipeServer   _pipe;
     private readonly SessionWatcher _watcher;
+    private readonly CancellationTokenSource _cts = new();
 
     public BackgroundContext(string sid, string[] args)
     {
@@ -75,28 +76,29 @@ internal sealed class BackgroundContext : ApplicationContext
         _ = Task.Run(RestorePersistedMountsAsync);
     }
 
+    // Mounts every persisted drive that is not mounted yet. Runs once at start
+    // and then every 30 s as a watchdog, so drives that failed at boot (network
+    // not ready) or were dropped later come back without user interaction.
+    // Drives the user removed explicitly are gone from the registry (UNMOUNT).
     private async Task RestorePersistedMountsAsync()
     {
-        bool isAutostart = Environment.GetCommandLineArgs()
-            .Contains(StartupService.AutostartArg, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (letter, uncPath) in MountRegistry.GetAll())
+        while (!_cts.IsCancellationRequested)
         {
-            var spec = ConnectionSpec.Parse(letter, uncPath);
-            if (spec is null) continue;
-
-            var password = CredentialService.Load(letter) ?? "";
-            var (ok, _)  = await _mounts.MountAsync(spec, default, password);
-            if (ok || !isAutostart) continue;
-
-            // Retry on failure at startup — network may not be ready yet.
-            foreach (var delaySec in new[] { 15, 30, 60 })
+            if (!_mounts.AutoRemountPaused)
             {
-                await Task.Delay(TimeSpan.FromSeconds(delaySec));
-                if (_mounts.IsMounted(letter)) break;
-                (ok, _) = await _mounts.MountAsync(spec, default, password);
-                if (ok) break;
+                foreach (var (letter, uncPath) in MountRegistry.GetAll())
+                {
+                    if (_mounts.GetStatus(letter) != MountStatus.Unmounted) continue;
+                    var spec = ConnectionSpec.Parse(letter, uncPath);
+                    if (spec is null) continue;
+
+                    var password = CredentialService.Load(letter) ?? "";
+                    var (ok, err) = await _mounts.MountAsync(spec, default, password);
+                    PipeServer.Log($"Restore {letter} {uncPath}: ok={ok} err={err}");
+                }
             }
+            try { await Task.Delay(TimeSpan.FromSeconds(30), _cts.Token); }
+            catch (OperationCanceledException) { break; }
         }
     }
 
@@ -104,6 +106,7 @@ internal sealed class BackgroundContext : ApplicationContext
     {
         if (disposing)
         {
+            _cts.Cancel();
             _pipe.Stop();
             _mounts.UnmountAll();
             _pipe.Dispose();
@@ -153,30 +156,14 @@ internal sealed class SessionWatcher : IDisposable
             case WTS_CONSOLE_DISCONNECT:
             case WTS_REMOTE_DISCONNECT:
                 // Unmount off the UI thread so the message pump never blocks.
+                _mounts.AutoRemountPaused = true;
                 _ = Task.Run(_mounts.UnmountAll);
                 break;
 
             case WTS_CONSOLE_CONNECT:
             case WTS_REMOTE_CONNECT:
-                // Re-mount all drives stored in the registry for this user.
-                _ = Task.Run(async () =>
-                {
-                    foreach (var (letter, uncPath) in MountRegistry.GetAll())
-                    {
-                        var spec = ConnectionSpec.Parse(letter, uncPath);
-                        if (spec is null) continue;
-                        var password = CredentialService.Load(letter) ?? "";
-                        var (ok, _)  = await _mounts.MountAsync(spec, default, password);
-                        if (ok) continue;
-                        foreach (var d in new[] { 15, 30, 60 })
-                        {
-                            await Task.Delay(TimeSpan.FromSeconds(d));
-                            if (_mounts.IsMounted(letter)) break;
-                            (ok, _) = await _mounts.MountAsync(spec, default, password);
-                            if (ok) break;
-                        }
-                    }
-                });
+                // The watchdog in BackgroundContext re-mounts the stored drives.
+                _mounts.AutoRemountPaused = false;
                 break;
         }
     }

@@ -12,6 +12,9 @@ public class MountService
     private readonly Dictionary<string, ActiveMount> _mounts = [];  // key = drive letter ("Z")
     private readonly object _lock = new();
 
+    /// <summary>True while the session is disconnected; the watchdog must not remount.</summary>
+    public volatile bool AutoRemountPaused;
+
     public bool IsMounted(string letter)
     {
         var key = Norm(letter);
@@ -84,6 +87,7 @@ public class MountService
             {
                 fs?.Dispose();
                 var msg = ex.Message;
+                PipeServer.Log($"Mount {spec.Letter}: failed: {ex.GetType().Name}: {ex.Message}");
                 lock (_lock) _mounts.Remove(key);
                 mount.ReadyTcs.TrySetResult((false, msg));
                 return;

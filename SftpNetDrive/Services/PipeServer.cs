@@ -17,13 +17,13 @@ public sealed class PipeServer : IDisposable
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "SftpNetDrive", "SVC.log");
 
-    private static void Log(string msg)
+    internal static void Log(string msg)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_logPath)!);
             File.AppendAllText(_logPath,
-                $"{DateTime.Now:HH:mm:ss.fff} [PID {Environment.ProcessId}] {msg}{Environment.NewLine}");
+                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [PID {Environment.ProcessId}] {msg}{Environment.NewLine}");
         }
         catch { }
     }
