@@ -5,22 +5,11 @@ namespace SftpNetDrive.Services;
 /// <summary>
 /// Persists the mapping of drive letter → UNC path in
 /// HKCU\Software\SftpNetDrive\Mounts so that the background EXE can
-/// re-mount drives after a logon and the WNP DLL can answer NPGetConnection
-/// queries without IPC.
+/// re-mount drives and the WNP DLL can answer NPGetConnection without IPC.
 /// </summary>
 public static class MountRegistry
 {
     private const string KeyPath = @"Software\SftpNetDrive\Mounts";
-
-    public static string? GetRemote(string letter)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(KeyPath);
-            return key?.GetValue(Norm(letter)) as string;
-        }
-        catch { return null; }
-    }
 
     public static IReadOnlyList<(string Letter, string UncPath)> GetAll()
     {

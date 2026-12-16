@@ -6,168 +6,99 @@ using SftpNetDrive.Models;
 
 namespace SftpNetDrive.Services;
 
-public sealed class PipeServer : IDisposable
+/// <summary>
+/// Per-user named pipe the network provider DLL (running inside Explorer) uses
+/// to ask for MOUNT / UNMOUNT. Protocol: one UTF-16 request, one reply.
+/// </summary>
+public sealed class PipeServer(MountService mounts, string sid)
 {
-    private readonly MountService _mounts;
-    private readonly string _pipeName;
-    private CancellationTokenSource? _cts;
-    private Task? _listenTask;
+    private readonly string _pipeName = $"SftpNetDrive_NP_{sid}";
 
-    private static readonly string _logPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "SftpNetDrive", "SVC.log");
+    public void Start() => _ = Task.Run(ListenLoop);
 
-    internal static void Log(string msg)
+    private async Task ListenLoop()
     {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_logPath)!);
-            File.AppendAllText(_logPath,
-                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [PID {Environment.ProcessId}] {msg}{Environment.NewLine}");
-        }
-        catch { }
-    }
-
-    public PipeServer(MountService mounts, string sid)
-    {
-        _mounts   = mounts;
-        _pipeName = $"SftpNetDrive_NP_{sid}";
-        Log($"PipeServer created, pipe=\\\\.\\pipe\\{_pipeName}");
-    }
-
-    public void Start()
-    {
-        _cts        = new CancellationTokenSource();
-        _listenTask = ListenLoop(_cts.Token);
-        Log("PipeServer.Start() called — ListenLoop scheduled");
-    }
-
-    public void Stop()
-    {
-        _cts?.Cancel();
-    }
-
-    // Build a PipeSecurity that grants full control to all authenticated users.
-    // This ensures Explorer (medium integrity) can connect to a pipe created
-    // by the EXE even if the token integrity levels differ.
-    private static PipeSecurity BuildPipeSecurity()
-    {
+        // Only the owning user may talk to this pipe.
         var security = new PipeSecurity();
         security.AddAccessRule(new PipeAccessRule(
-            new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            new SecurityIdentifier(sid),
             PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance,
             AccessControlType.Allow));
-        return security;
-    }
 
-    private async Task ListenLoop(CancellationToken ct)
-    {
-        Log("ListenLoop started");
-        int errorCount = 0;
-        while (!ct.IsCancellationRequested)
+        while (true)
         {
             try
             {
                 var pipe = NamedPipeServerStreamAcl.Create(
-                    _pipeName,
-                    PipeDirection.InOut,
+                    _pipeName, PipeDirection.InOut,
                     NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous,
-                    inBufferSize:  0,
-                    outBufferSize: 0,
-                    BuildPipeSecurity());
-
-                if (errorCount > 0) Log($"Pipe created after {errorCount} errors, waiting for client");
-                else if (errorCount == 0) Log("Pipe created, waiting for client");
-                errorCount = 0;
-
-                await pipe.WaitForConnectionAsync(ct);
-                Log("Client connected");
-                _ = Task.Run(() => HandleClient(pipe, ct), ct);
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
+                    0, 0, security);
+                await pipe.WaitForConnectionAsync();
+                _ = Task.Run(() => HandleClient(pipe));
             }
-            catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
-                errorCount++;
-                if (errorCount <= 3 || errorCount % 60 == 0)
-                    Log($"ListenLoop error #{errorCount}: {ex.GetType().Name}: {ex.Message}");
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                Log.Write($"Pipe error: {ex.GetType().Name}: {ex.Message}");
+                await Task.Delay(1000);
             }
         }
-        Log("ListenLoop stopped");
     }
 
-    private async Task HandleClient(NamedPipeServerStream pipe, CancellationToken ct)
+    private async Task HandleClient(NamedPipeServerStream pipe)
     {
         using (pipe)
         {
             try
             {
-                var buf  = new byte[8192];
-                int len  = await pipe.ReadAsync(buf.AsMemory(0, buf.Length), ct);
-                var line = Encoding.Unicode.GetString(buf, 0, len).Trim();
-                var parts0 = line.Split('\t');
-                Log($"Request: {parts0[0]} (parts={parts0.Length} bytes={len})");
-
-                var response = await ProcessLine(line, ct);
-                Log($"Response: {response.Split('\t')[0]}");
-
-                var resp = Encoding.Unicode.GetBytes(response);
-                await pipe.WriteAsync(resp.AsMemory(), ct);
+                var buf = new byte[8192];
+                int len = await pipe.ReadAsync(buf);
+                var response = await ProcessLine(Encoding.Unicode.GetString(buf, 0, len).Trim());
+                await pipe.WriteAsync(Encoding.Unicode.GetBytes(response));
                 pipe.Flush();
             }
-            catch (Exception ex) { Log($"HandleClient error: {ex.Message}"); }
+            catch (Exception ex) { Log.Write($"Pipe client error: {ex.Message}"); }
         }
     }
 
-    private async Task<string> ProcessLine(string line, CancellationToken ct)
+    private async Task<string> ProcessLine(string line)
     {
         var parts = line.Split('\t');
         if (parts.Length < 2) return "ERR\tInvalid command";
 
-        var cmd = parts[0].ToUpperInvariant();
-
-        switch (cmd)
+        switch (parts[0].ToUpperInvariant())
         {
             case "MOUNT":
             {
                 // MOUNT  letter  uncPath  password  [usernameOverride]
                 if (parts.Length < 4) return "ERR\tMissing parameters";
-                var letter          = parts[1].TrimEnd(':').ToUpperInvariant();
-                var uncPath         = parts[2];
-                var password        = parts[3];
-                var usernameOverride = parts.Length > 4 ? parts[4] : null;
+                var letter = parts[1].TrimEnd(':').ToUpperInvariant();
+                var uncPath = parts[2];
+                Log.Write($"Request MOUNT {letter}: {uncPath}");
 
-                // Already mounted?
-                if (_mounts.IsMounted(letter))
-                    return "ALREADY";
+                if (mounts.GetStatus(letter) == MountStatus.Mounted) return "ALREADY";
 
-                var spec = ConnectionSpec.Parse(letter, uncPath, usernameOverride);
+                var spec = ConnectionSpec.Parse(letter, uncPath, parts.Length > 4 ? parts[4] : null);
                 if (spec is null) return "ERR\tCannot parse UNC path";
 
-                // Store password in Credential Manager for persistence
-                if (!string.IsNullOrEmpty(password))
-                    CredentialService.Save(letter, password);
-
-                // Persist drive mapping in registry
+                if (!string.IsNullOrEmpty(parts[3]))
+                    CredentialService.Save(letter, parts[3]);
                 MountRegistry.Set(letter, uncPath);
 
-                var (ok, error) = await _mounts.MountAsync(spec, ct);
-                if (!ok)
-                {
-                    MountRegistry.Remove(letter);
-                    return $"ERR\t{error ?? "Mount failed"}";
-                }
-                return "OK";
+                var (ok, error) = await mounts.MountAsync(spec);
+                if (ok) return "OK";
+                MountRegistry.Remove(letter);
+                return $"ERR\t{error ?? "Mount failed"}";
             }
 
             case "UNMOUNT":
             {
-                // UNMOUNT  letter
-                var letter = parts[1].TrimEnd(':').ToUpperInvariant();
-                _mounts.Unmount(letter);
-                MountRegistry.Remove(letter);
+                // UNMOUNT  letter | uncPath
+                var letter = ResolveLetter(parts[1]);
+                Log.Write($"Request UNMOUNT {parts[1]} -> {letter}");
+                if (letter is null) return "OK";
+                MountRegistry.Remove(letter);   // first, so the watchdog does not remount
+                mounts.Unmount(letter);
                 CredentialService.Delete(letter);
                 return "OK";
             }
@@ -177,9 +108,14 @@ public sealed class PipeServer : IDisposable
         }
     }
 
-    public void Dispose()
+    // NPCancelConnection passes either "Z:" or the UNC path of the connection.
+    private static string? ResolveLetter(string name)
     {
-        _cts?.Cancel();
-        _cts?.Dispose();
+        if (!name.StartsWith(@"\\"))
+            return name.TrimEnd(':').ToUpperInvariant();
+        foreach (var (letter, unc) in MountRegistry.GetAll())
+            if (string.Equals(unc.TrimEnd('\\'), name.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                return letter.TrimEnd(':');
+        return null;
     }
 }

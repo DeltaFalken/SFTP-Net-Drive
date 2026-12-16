@@ -67,14 +67,6 @@ public unsafe struct NETRESOURCEW
     public char* lpProvider;
 }
 
-// ── Enum state (for NPOpenEnum / NPEnumResource) ─────────────────────────────
-
-internal sealed class EnumState
-{
-    public (string Letter, string UncPath)[] Entries { get; init; } = [];
-    public int Index { get; set; }
-}
-
 // ── Windows Network Provider exports ─────────────────────────────────────────
 
 public static class NetworkProvider
@@ -87,8 +79,6 @@ public static class NetworkProvider
     [UnmanagedCallersOnly(EntryPoint = "NPGetCaps", CallConvs = [typeof(CallConvStdcall)])]
     public static uint NPGetCaps(uint nIndex)
     {
-        // Log every call so we can see what MPR queries.
-        Log.Write($"NPGetCaps(nIndex={nIndex}) from PID {Environment.ProcessId}");
         // Empirically confirmed against Dokan2, WinFsp.Np, P9NP on Win10/11:
         // index 1 = WNNC_SPEC_VERSION, index 2 = WNNC_NET_TYPE, index 6 = WNNC_CONNECTION
         return nIndex switch
@@ -96,7 +86,6 @@ public static class NetworkProvider
             1  => 0x00050001u,  // WNNC_SPEC_VERSION: 5.0.1 (all providers return this)
             2  => 0x00490001u,  // WNNC_NET_TYPE: our custom type
             6  => 0x0000000Fu,  // WNNC_CONNECTION: Add + Add3 + Cancel + Get (MPR checks THIS, not index 8!)
-            11 => 0x0000000Bu,  // WNNC_ENUMERATION: global + local + shareable (matches Dokan2/P9NP)
             12 => 0x00000001u,  // WNNC_START: available immediately (matches Dokan2/WinFsp)
             _  => 0x00000000u,
         };
@@ -223,55 +212,6 @@ public static class NetworkProvider
             return WN.SUCCESS;
         }
         catch { return WN.NOT_CONNECTED; }
-    }
-
-    // ── NPOpenEnum / NPEnumResource / NPCloseEnum ─────────────────────────────
-
-    [UnmanagedCallersOnly(EntryPoint = "NPOpenEnum", CallConvs = [typeof(CallConvStdcall)])]
-    public static unsafe uint NPOpenEnum(uint dwScope, uint dwType, uint dwUsage, NETRESOURCEW* lpNetResource, IntPtr* lphEnum)
-    {
-        try
-        {
-            if (lphEnum == null) return WN.BAD_VALUE;
-            // dwScope 1 = RESOURCE_CONNECTED
-            var entries = dwScope == 1 ? MountRegistry.GetAll() : [];
-            var state   = new EnumState { Entries = entries };
-            var handle  = GCHandle.Alloc(state, GCHandleType.Normal);
-            *lphEnum    = GCHandle.ToIntPtr(handle);
-            return WN.SUCCESS;
-        }
-        catch { return WN.NOT_SUPPORTED; }
-    }
-
-    [UnmanagedCallersOnly(EntryPoint = "NPEnumResource", CallConvs = [typeof(CallConvStdcall)])]
-    public static unsafe uint NPEnumResource(IntPtr hEnum, uint* lpcCount, void* lpBuffer, uint* lpBufferSize)
-    {
-        try
-        {
-            if (hEnum == IntPtr.Zero || lpcCount == null || lpBufferSize == null)
-                return WN.BAD_VALUE;
-
-            var state = (EnumState)GCHandle.FromIntPtr(hEnum).Target!;
-            if (state.Index >= state.Entries.Length)
-                return WN.NO_MORE_ENTRIES;
-
-            // Minimal: tell caller there are no (more) entries to enumerate.
-            // Full NETRESOURCEW packing in a flat buffer is complex; skip for now.
-            return WN.NO_MORE_ENTRIES;
-        }
-        catch { return WN.BAD_VALUE; }
-    }
-
-    [UnmanagedCallersOnly(EntryPoint = "NPCloseEnum", CallConvs = [typeof(CallConvStdcall)])]
-    public static uint NPCloseEnum(IntPtr hEnum)
-    {
-        try
-        {
-            if (hEnum != IntPtr.Zero)
-                GCHandle.FromIntPtr(hEnum).Free();
-        }
-        catch { }
-        return WN.SUCCESS;
     }
 
     // ── NPGetResourceInformation ──────────────────────────────────────────────

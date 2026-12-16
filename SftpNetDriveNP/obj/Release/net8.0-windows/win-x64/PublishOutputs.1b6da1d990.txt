@@ -1,2 +1,0 @@
-C:\Users\alexa\Downloads\SFTP-Net-Drive\dist\win-x64\SftpNetDriveNP.dll
-C:\Users\alexa\Downloads\SFTP-Net-Drive\dist\win-x64\SftpNetDriveNP.pdb

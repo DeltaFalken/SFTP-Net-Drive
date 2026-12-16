@@ -1,20 +1,16 @@
-using System.Runtime.InteropServices;
 using System.Security.Principal;
-using System.Threading;
-using System.Windows.Forms;
 using SftpNetDrive.Models;
 using SftpNetDrive.Services;
 
 namespace SftpNetDrive;
 
-// ── Entry point ───────────────────────────────────────────────────────────────
-
+// Headless background process. Explorer talks to it through the network
+// provider DLL (SftpNetDriveNP) over a per-user named pipe.
 internal static class Program
 {
-    [STAThread]
     static void Main(string[] args)
     {
-        // Installer hooks — register / remove per-user startup task, then exit.
+        // Installer hooks: register / remove the per-user logon task, then exit.
         if (args.Contains(StartupService.RegisterStartupArg, StringComparer.OrdinalIgnoreCase))
         {
             StartupService.Enable();
@@ -26,169 +22,34 @@ internal static class Program
             return;
         }
 
-        // Per-user single-instance guard (SID-scoped so Fast User Switch is safe).
-        var sid    = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
-        var mutex  = new Mutex(true, $"SftpNetDrive_BG_{sid}", out bool isFirst);
-        if (!isFirst)
-        {
-            mutex.Dispose();
-            return;
-        }
+        // One instance per user (SID-scoped, so several users can run it side by side).
+        var sid = WindowsIdentity.GetCurrent().User!.Value;
+        using var mutex = new Mutex(true, $"SftpNetDrive_BG_{sid}", out bool isFirst);
+        if (!isFirst) return;
 
-        try
-        {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new BackgroundContext(sid, args));
-        }
-        finally
-        {
-            mutex.ReleaseMutex();
-            mutex.Dispose();
-        }
-    }
-}
-
-// ── ApplicationContext: headless message loop + session watching ───────────────
-
-internal sealed class BackgroundContext : ApplicationContext
-{
-    private readonly MountService _mounts = new();
-    private readonly PipeServer   _pipe;
-    private readonly SessionWatcher _watcher;
-    private readonly CancellationTokenSource _cts = new();
-
-    public BackgroundContext(string sid, string[] args)
-    {
-        _pipe    = new PipeServer(_mounts, sid);
-        _watcher = new SessionWatcher(_mounts);
-
-        _pipe.Start();
-
-        // Remove the old generic task (no UserId filter) from legacy installs.
-        _ = Task.Run(() => StartupService.RemoveLegacyTaskIfExists());
-
-        // Refresh startup task path if it was registered from a different location.
-        if (StartupService.IsEnabled())
-            _ = Task.Run(() => StartupService.Refresh());
-
-        // Re-mount drives that were active before this logon.
-        _ = Task.Run(RestorePersistedMountsAsync);
+        var mounts = new MountService();
+        new PipeServer(mounts, sid).Start();
+        KeepDrivesMountedAsync(mounts).GetAwaiter().GetResult();
     }
 
-    // Mounts every persisted drive that is not mounted yet. Runs once at start
-    // and then every 30 s as a watchdog, so drives that failed at boot (network
-    // not ready) or were dropped later come back without user interaction.
-    // Drives the user removed explicitly are gone from the registry (UNMOUNT).
-    private async Task RestorePersistedMountsAsync()
+    // Mounts every stored drive that is not mounted: once at start, then every
+    // 30 s, so drives that failed at logon (network not ready yet) or were lost
+    // later come back on their own. Mounted drives are left alone. A drive the
+    // user disconnects in Explorer is removed from the registry and stays off.
+    private static async Task KeepDrivesMountedAsync(MountService mounts)
     {
-        while (!_cts.IsCancellationRequested)
+        while (true)
         {
-            if (!_mounts.AutoRemountPaused)
+            foreach (var (letter, uncPath) in MountRegistry.GetAll())
             {
-                foreach (var (letter, uncPath) in MountRegistry.GetAll())
-                {
-                    if (_mounts.GetStatus(letter) != MountStatus.Unmounted) continue;
-                    var spec = ConnectionSpec.Parse(letter, uncPath);
-                    if (spec is null) continue;
+                if (mounts.GetStatus(letter) != MountStatus.Unmounted) continue;
+                var spec = ConnectionSpec.Parse(letter, uncPath);
+                if (spec is null) continue;
 
-                    var password = CredentialService.Load(letter) ?? "";
-                    var (ok, err) = await _mounts.MountAsync(spec, default, password);
-                    PipeServer.Log($"Restore {letter} {uncPath}: ok={ok} err={err}");
-                }
+                var (ok, err) = await mounts.MountAsync(spec);
+                Log.Write($"Mount {letter} {uncPath}: {(ok ? "OK" : "failed: " + err)}");
             }
-            try { await Task.Delay(TimeSpan.FromSeconds(30), _cts.Token); }
-            catch (OperationCanceledException) { break; }
+            await Task.Delay(TimeSpan.FromSeconds(30));
         }
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _cts.Cancel();
-            _pipe.Stop();
-            _mounts.UnmountAll();
-            _pipe.Dispose();
-            _watcher.Dispose();
-        }
-        base.Dispose(disposing);
-    }
-}
-
-// ── SessionWatcher: WTS session change notifications ─────────────────────────
-//
-// Creates a message-only HWND so WPF/WinForms are not required, yet we still
-// get WM_WTSSESSION_CHANGE when a Fast User Switch or RDP disconnect happens.
-
-internal sealed class SessionWatcher : IDisposable
-{
-    private readonly MountService _mounts;
-    private Form? _sink;
-
-    // WTS constants
-    private const int WM_WTSSESSION_CHANGE   = 0x02B1;
-    // Values per wtsapi32.h: CONSOLE_CONNECT = 1, CONSOLE_DISCONNECT = 2.
-    // (They were swapped before, which unmounted drives on reconnect.)
-    private const int WTS_CONSOLE_CONNECT    = 1;
-    private const int WTS_CONSOLE_DISCONNECT = 2;
-    private const int WTS_REMOTE_DISCONNECT  = 4;
-    private const int WTS_REMOTE_CONNECT     = 3;
-
-    [DllImport("wtsapi32.dll", SetLastError = true)]
-    private static extern bool WTSRegisterSessionNotification(IntPtr hWnd, uint dwFlags);
-    [DllImport("wtsapi32.dll")]
-    private static extern bool WTSUnRegisterSessionNotification(IntPtr hWnd);
-
-    public SessionWatcher(MountService mounts)
-    {
-        _mounts = mounts;
-
-        // WinForms hidden form is the simplest way to get a message pump + HWND.
-        _sink = new SinkForm(OnSession) { Visible = false };
-        WTSRegisterSessionNotification(_sink.Handle, 0); // NOTIFY_FOR_THIS_SESSION = 0
-    }
-
-    private void OnSession(int reason)
-    {
-        switch (reason)
-        {
-            case WTS_CONSOLE_DISCONNECT:
-            case WTS_REMOTE_DISCONNECT:
-                // Unmount off the UI thread so the message pump never blocks.
-                _mounts.AutoRemountPaused = true;
-                _ = Task.Run(_mounts.UnmountAll);
-                break;
-
-            case WTS_CONSOLE_CONNECT:
-            case WTS_REMOTE_CONNECT:
-                // The watchdog in BackgroundContext re-mounts the stored drives.
-                _mounts.AutoRemountPaused = false;
-                break;
-        }
-    }
-
-    public void Dispose()
-    {
-        if (_sink is not null)
-        {
-            WTSUnRegisterSessionNotification(_sink.Handle);
-            _sink.Dispose();
-            _sink = null;
-        }
-    }
-
-    // Minimal Form that forwards WM_WTSSESSION_CHANGE to the callback.
-    private sealed class SinkForm(Action<int> onSession) : Form
-    {
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == WM_WTSSESSION_CHANGE)
-                onSession(m.WParam.ToInt32());
-            base.WndProc(ref m);
-        }
-
-        protected override void SetVisibleCore(bool value) =>
-            base.SetVisibleCore(false); // never show the window
     }
 }

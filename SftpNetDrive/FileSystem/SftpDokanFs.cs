@@ -1,4 +1,3 @@
-using System.IO;
 using System.Security.AccessControl;
 using DokanNet;
 using Renci.SshNet;
@@ -199,7 +198,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
             | FileAccess.GenericRead | FileAccess.GenericWrite | FileAccess.GenericAll;
         if ((access & dataAccess) == 0)
         {
-            info.Context = new SftpHandle(remote);
+            info.Context = new SftpHandle();
             return DokanResult.Success;
         }
 
@@ -222,7 +221,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
 
             if (mode == FileMode.Append) { lock (stream) stream.Seek(0, SeekOrigin.End); }
 
-            info.Context = new SftpHandle(remote, stream);
+            info.Context = new SftpHandle(stream);
             Invalidate(remote);
             return DokanResult.Success;
         }
@@ -559,8 +558,7 @@ public sealed class SftpDokanFs : IDokanOperations, IDisposable
 
 // ── Per-file handle ───────────────────────────────────────────────────────────
 
-internal sealed class SftpHandle(string remotePath, SftpFileStream? stream = null)
+internal sealed class SftpHandle(SftpFileStream? stream = null)
 {
-    public string RemotePath { get; } = remotePath;
     public SftpFileStream? Stream { get; } = stream;
 }

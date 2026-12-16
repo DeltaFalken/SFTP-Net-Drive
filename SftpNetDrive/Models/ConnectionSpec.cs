@@ -1,6 +1,6 @@
 namespace SftpNetDrive.Models;
 
-public enum MountStatus { Unmounted, Connecting, Mounted, Error }
+public enum MountStatus { Unmounted, Connecting, Mounted }
 
 /// <summary>
 /// All information needed to establish one SFTP mount.

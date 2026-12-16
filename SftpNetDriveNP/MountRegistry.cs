@@ -20,27 +20,6 @@ internal static class MountRegistry
         catch { return null; }
     }
 
-    internal static (string Letter, string UncPath)[] GetAll()
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(KeyPath);
-            if (key is null) return [];
-            var names = key.GetValueNames();
-            var result = new (string, string)[names.Length];
-            int count = 0;
-            foreach (var n in names)
-            {
-                var val = key.GetValue(n) as string;
-                if (!string.IsNullOrEmpty(val))
-                    result[count++] = (n + ":", val);
-            }
-            if (count < result.Length) Array.Resize(ref result, count);
-            return result;
-        }
-        catch { return []; }
-    }
-
     private static string Norm(string letter) =>
         letter.TrimEnd(':').ToUpperInvariant();
 }
