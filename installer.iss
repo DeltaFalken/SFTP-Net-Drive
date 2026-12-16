@@ -11,7 +11,7 @@
   #define OutputBaseFilename "SFTP-Net-Drive-Setup-win-x64"
 #endif
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.2.0"
 #endif
 #ifndef Arch
   #define Arch "x64os"
@@ -37,9 +37,9 @@ ArchitecturesInstallIn64BitMode={#Arch}
 UninstallDisplayIcon={app}\SftpNetDrive.exe
 UninstallDisplayName={#AppName}
 WizardStyle=modern
-CloseApplications=yes
-CloseApplicationsFilter=SftpNetDrive.exe
-RestartApplications=no
+; The app has no window, so the Restart Manager cannot close it (its dialog
+; aborted silent updates). PrepareToInstall below terminates it instead.
+CloseApplications=no
 ; A reboot is required for the Network Provider to be picked up by the MPR.
 AlwaysRestart=yes
 
@@ -71,7 +71,9 @@ Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{commondesktop}\{#AppName}";            Filename: "{app}\SftpNetDrive.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\SftpNetDrive.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent shellexec
+; Always (re)start the background process for the installing user, also on
+; silent updates, so the drives come back right after the update.
+Filename: "{app}\SftpNetDrive.exe"; Flags: nowait runasoriginaluser
 
 [Code]
 
@@ -114,6 +116,27 @@ begin
   StringChangeEx(Current, 'SftpNetDriveNP,', '', True);
   StringChangeEx(Current, 'SftpNetDriveNP',  '', True);
   RegWriteStringValue(HKEY_LOCAL_MACHINE, Key, 'ProviderOrder', Current);
+end;
+
+// Terminate every running SftpNetDrive.exe so its files can be replaced.
+// Returns an error text (aborts setup) if it could not be terminated.
+function StopRunningApp(): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM SftpNetDrive.exe', '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // taskkill: 0 = killed, 128 = not running
+  if (ResultCode <> 0) and (ResultCode <> 128) then
+    Result := 'SFTP Net Drive could not be terminated (taskkill exit code ' + IntToStr(ResultCode) + ').';
+  // Give Windows a moment to release the file handles of the killed process.
+  Sleep(1000);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := StopRunningApp();
 end;
 
 // ── Install steps ──────────────────────────────────────────────────────────────

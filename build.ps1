@@ -14,7 +14,7 @@ $appVersion = try {
     ([xml](Get-Content $projEXE)).Project.PropertyGroup.Version |
         Where-Object { $_ } | Select-Object -First 1
 } catch { $null }
-if (-not $appVersion) { $appVersion = "2.0.0" }
+if (-not $appVersion) { $appVersion = "2.2.0" }
 
 # --- MSVC / Windows SDK environment setup ---
 
